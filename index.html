@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en" data-ink="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Little magic</title>
+<meta name="description" content="Make something little magical.">
+<style>
+  :root{
+    --bg:#070605; --ink:#efe6d4; --line:rgba(239,230,212,.38); --dim:rgba(239,230,212,.7);
+    --safe-t:env(safe-area-inset-top,0px); --safe-r:env(safe-area-inset-right,0px);
+    --safe-b:env(safe-area-inset-bottom,0px); --safe-l:env(safe-area-inset-left,0px);
+  }
+  :root[data-ink="dark"]{
+    --bg:#efe6d4; --ink:#070605; --line:rgba(7,6,5,.4); --dim:rgba(7,6,5,.7);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:Georgia,"Times New Roman",serif;-webkit-text-size-adjust:100%}
+  body{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;
+    overscroll-behavior:none}
+  #stage{flex:1;min-height:0;position:relative;display:grid;place-items:center;overflow:hidden;
+    padding:var(--safe-t) var(--safe-r) 0 var(--safe-l)}
+  #art{display:block;touch-action:none;-webkit-user-select:none;user-select:none;cursor:crosshair}
+  #art[hidden],#empty[hidden]{display:none}
+  #empty{text-align:center;padding:24px;max-width:30rem}
+  #empty h1{font-weight:400;font-size:clamp(2rem,8vw,3.2rem);letter-spacing:.01em;margin:0 0 .6rem}
+  #empty p{margin:0;font-size:1.1rem;line-height:1.45;color:var(--dim)}
+  #bar{border-top:1px solid var(--line);background:var(--bg);
+    padding:8px calc(16px + var(--safe-r)) calc(10px + var(--safe-b)) calc(16px + var(--safe-l))}
+  #status{margin:0 0 6px;font-size:.95rem;line-height:1.35;color:var(--dim)}
+  #status:empty{display:none}
+  .sliders{display:grid;grid-template-columns:1fr;column-gap:28px}
+  @media (min-width:700px){.sliders{grid-template-columns:1fr 1fr}}
+  .slider{display:grid;grid-template-columns:4.6rem 1fr 2.6rem;align-items:center;min-height:44px;font-size:1rem}
+  .slider output{text-align:right;font-variant-numeric:tabular-nums;color:var(--dim)}
+  input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;margin:0;width:100%;
+    height:44px;cursor:pointer;color:var(--ink)}
+  input[type=range]::-webkit-slider-runnable-track{height:2px;background:var(--line)}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;
+    background:var(--ink);border:0;margin-top:-11px}
+  input[type=range]::-moz-range-track{height:2px;background:var(--line)}
+  input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:var(--ink);border:0}
+  .buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+  button{flex:1 1 92px;min-height:48px;padding:0 12px;font:inherit;font-size:1rem;color:var(--ink);
+    background:transparent;border:1px solid var(--line);border-radius:4px;cursor:pointer;
+    -webkit-tap-highlight-color:transparent;touch-action:manipulation}
+  button:hover:not(:disabled){border-color:var(--ink)}
+  button:active:not(:disabled),button.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+  button:disabled{opacity:.38;cursor:default}
+  button[hidden]{display:none}
+  :focus{outline:none}
+  :focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+</style>
+</head>
+<body>
+<main id="stage">
+  <div id="empty">
+    <h1>Eye, in characters</h1>
+    <p>Choose a tightly cropped photo of an eye.</p>
+  </div>
+  <canvas id="art" hidden role="img" aria-label="Animated ASCII art made from your photo"></canvas>
+</main>
+
+<footer id="bar">
+  <p id="status" role="status" aria-live="polite"></p>
+  <div class="sliders">
+    <label class="slider">Detail
+      <input id="cols" type="range" min="60" max="220" step="1" value="130">
+      <output id="colsOut" for="cols">130</output>
+    </label>
+    <label class="slider">Contrast
+      <input id="contrast" type="range" min="0.6" max="2.2" step="0.05" value="1.2">
+      <output id="contrastOut" for="contrast">1.20</output>
+    </label>
+  </div>
+  <div class="buttons">
+    <button id="choose" type="button">Choose photo</button>
+    <button id="replay" type="button" disabled>Replay</button>
+    <button id="ink" type="button" aria-label="Toggle ink colour">Ink: light</button>
+    <button id="blink" type="button" aria-pressed="true">Blink: on</button>
+    <button id="record" type="button" disabled>Record</button>
+    <button id="download" type="button" disabled hidden>Download recording</button>
+  </div>
+  <input id="file" type="file" accept="image/*" hidden>
+</footer>
+
+<script>
+(() => {
+  'use strict';
+
+  const RAMP = " .'`,:;-~+=*xoOX#%@";
+  const RAMP_CODES = Array.from(RAMP, c => c.charCodeAt(0));
+  const N = RAMP.length;
+  const FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace';
+  const FONT_WEIGHT = 600;
+  const LINE_H = 1.0;
+  const PAD = 14;
+  const REVEAL_MS = 3000;
+  const BLINK_MS = 300;
+  const REC_MAX_MS = 10000;
+
+  const $ = id => document.getElementById(id);
+  const stage = $('stage'), canvas = $('art'), ctx = canvas.getContext('2d'), empty = $('empty');
+  const fileIn = $('file'), colsIn = $('cols'), conIn = $('contrast');
+  const btnChoose = $('choose'), btnReplay = $('replay'), btnInk = $('ink'),
+        btnBlink = $('blink'), btnRec = $('record'), btnDownload = $('download'),
+        statusEl = $('status');
+  const root = document.documentElement;
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  let base = null;
+  let aspect = 1;
+  let cols = 130, rows = 0, contrast = 1.2;
+  let gray = null, tone = null;
+  let lo = 0, hi = 255;
+  let jitter = null, noiseIdx = null, rowBuf = null, noiseBuf = null;
+  let ready = false;
+  let lightInk = true, blinkOn = true;
+  let cssW = 0, cssH = 0, sx = 1, sy = 1, fs = 10, mw = 6, lh = 10;
+  let t0 = 0, nextBlink = 0, blinkStart = -1, lastNoise = 0;
+  let ripples = [], lastRippleAt = 0, dragging = false;
+  let colors = { bg: '#070605', ink: '#efe6d4' };
+  let statusTimer = 0;
+
+  const mctx = document.createElement('canvas').getContext('2d');
+  const fontStr = size => `${FONT_WEIGHT} ${size}px ${FONT}`;
+  mctx.font = fontStr(100);
+  const CHAR_RATIO = (mctx.measureText('M').width / (100 * LINE_H)) || 0.6;
+
+  const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+  const even = n => Math.max(2, Math.round(n / 2) * 2);
+
+  function setStatus(msg, ms) {
+    clearTimeout(statusTimer);
+    statusEl.textContent = msg || '';
+    if (msg && ms) statusTimer = setTimeout(() => { statusEl.textContent = ''; }, ms);
+  }
+
+  function readColors() {
+    const cs = getComputedStyle(root);
+    colors = { bg: cs.getPropertyValue('--bg').trim(), ink: cs.getPropertyValue('--ink').trim() };
+  }
+
+  function shrinkTo(src, sw, sh, tw, th) {
+    let cur = src, w = sw, h = sh;
+    while (w >= tw * 2 && h >= th * 2) {
+      const nw = Math.max(tw, Math.floor(w / 2)), nh = Math.max(th, Math.floor(h / 2));
+      const c = document.createElement('canvas'); c.width = nw; c.height = nh;
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, nw, nh);
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(cur, 0, 0, w, h, 0, 0, nw, nh);
+      cur = c; w = nw; h = nh;
+    }
+    const out = document.createElement('canvas'); out.width = tw; out.height = th;
+    const ox = out.getContext('2d', { willReadFrequently: true });
+    ox.fillStyle = '#fff'; ox.fillRect(0, 0, tw, th);
+    ox.imageSmoothingQuality = 'high';
+    ox.drawImage(cur, 0, 0, w, h, 0, 0, tw, th);
+    return out;
+  }
+
+  function sample() {
+    if (!base) return;
+    cols = +colsIn.value;
+    rows = clamp(Math.round(aspect * cols * CHAR_RATIO), 8, 420);
+    const small = shrinkTo(base, base.width, base.height, cols, rows);
+    const data = small.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cols, rows).data;
+    const n = cols * rows;
+    gray = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+    }
+    const sorted = Float32Array.from(gray).sort();
+    lo = sorted[Math.floor(0.04 * (n - 1))];
+    hi = sorted[Math.floor(0.96 * (n - 1))];
+    if (hi - lo < 1) hi = lo + 1;
+    jitter = new Float32Array(n);
+    for (let i = 0; i < n; i++) jitter[i] = Math.random() * 3;
+    noiseIdx = new Uint8Array(n);
+    rowBuf = new Uint16Array(cols);
+    noiseBuf = new Uint16Array(cols);
+    computeTone();
+  }
+
+  function computeTone() {
+    if (!gray) return;
+    const n = gray.length, span = hi - lo;
+    if (!tone || tone.length !== n) tone = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const v = clamp((gray[i] - lo) / span, 0, 1);
+      tone[i] = Math.pow(v, contrast);
+    }
+  }
+
+  function layout() {
+    if (!base || !rows) return;
+    const W = Math.max(50, stage.clientWidth - 2 * PAD);
+    const H = Math.max(50, stage.clientHeight - 2 * PAD);
+    fs = Math.max(2, Math.min(W / (cols * CHAR_RATIO), H / (rows * LINE_H)));
+    for (let k = 0; k < 2; k++) {
+      mctx.font = fontStr(fs);
+      mw = mctx.measureText('M').width;
+      const s = Math.min(1, W / (cols * mw), H / (rows * fs * LINE_H));
+      if (s < 1) fs *= s; else break;
+    }
+    mctx.font = fontStr(fs);
+    mw = mctx.measureText('M').width;
+    lh = fs * LINE_H;
+    cssW = cols * mw + 2 * PAD;
+    cssH = rows * lh + 2 * PAD;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    canvas.width = even(cssW * dpr);
+    canvas.height = even(cssH * dpr);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    sx = canvas.width / cssW;
+    sy = canvas.height / cssH;
+  }
+
+  function loadFile(file) {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) { setStatus('That image has no readable size.', 6000); URL.revokeObjectURL(url); return; }
+      const k = Math.min(1, 1024 / Math.max(w, h));
+      base = shrinkTo(img, w, h, Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
+      aspect = h / w;
+      URL.revokeObjectURL(url);
+      empty.hidden = true; canvas.hidden = false;
+      btnReplay.disabled = false; btnRec.disabled = false;
+      sample(); layout();
+      ready = true;
+      replay();
+      setStatus('');
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); setStatus('That file could not be read as an image.', 6000); };
+    img.src = url;
+  }
+
+  function replay() {
+    t0 = performance.now();
+    blinkStart = -1;
+    ripples = [];
+    scheduleBlink(t0 + REVEAL_MS);
+  }
+  function scheduleBlink(from) { nextBlink = from + 4000 + Math.random() * 2000; }
+
+  function addRipple(e, strength) {
+    if (!ready || motionQuery.matches) return;
+    const r = canvas.getBoundingClientRect();
+    ripples.push({ x: e.clientX - r.left - PAD, y: e.clientY - r.top - PAD, t: performance.now(), s: strength });
+    if (ripples.length > 12) ripples.shift();
+  }
+  canvas.addEventListener('pointerdown', e => {
+    dragging = true;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    lastRippleAt = e.timeStamp;
+    addRipple(e, 1);
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'mouse' && !dragging) return;
+    if (e.timeStamp - lastRippleAt < 110) return;
+    lastRippleAt = e.timeStamp;
+    addRipple(e, 0.6);
+  });
+  const endDrag = () => { dragging = false; };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  const rx = new Float32Array(16), ry = new Float32Array(16), rr = new Float32Array(16), ra = new Float32Array(16);
+
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (!ready) return;
+    const reduced = motionQuery.matches;
+    const t = now / 1000;
+    const light = lightInk;
+    const total = rows + 5;
+    const front = reduced ? 1e9 : clamp((now - t0) / REVEAL_MS, 0, 1) * total;
+    const revealing = front < total;
+    if (revealing && now - lastNoise > 110) {
+      lastNoise = now;
+      for (let i = 0; i < noiseIdx.length; i++) noiseIdx[i] = 3 + (Math.random() * 10) | 0;
+    }
+
+    let lid = 0;
+    if (blinkOn && !reduced && !revealing) {
+      if (blinkStart < 0 && now >= nextBlink) blinkStart = now;
+      if (blinkStart >= 0) {
+        const u = (now - blinkStart) / BLINK_MS;
+        if (u >= 1) { blinkStart = -1; scheduleBlink(now); }
+        else lid = Math.sin(u * Math.PI);
+      }
+    } else if (blinkStart >= 0) { blinkStart = -1; scheduleBlink(now); }
+
+    let rc = 0;
+    const speed = Math.max(150, cols * mw * 0.5);
+    const ringW = 3.5 * mw, lim = 2 * ringW, kw = 1 / (ringW * 0.45), inv = 1 / (ringW * ringW);
+    if (!reduced) {
+      ripples = ripples.filter(r => now - r.t < 2200);
+      for (const r of ripples) {
+        const age = Math.max(0, (now - r.t) / 1000);
+        rx[rc] = r.x; ry[rc] = r.y; rr[rc] = speed * age; ra[rc] = 0.55 * r.s * Math.exp(-age * 1.5); rc++;
+      }
+    }
+
+    ctx.setTransform(sx, 0, 0, sy, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = colors.bg;
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.font = fontStr(fs);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = colors.ink;
+
+    const noiseRows = [];
+    const half = rows / 2;
+    for (let y = 0; y < rows; y++) {
+      let keep = 1;
+      if (lid > 0) {
+        const e = Math.min(y, rows - 1 - y) / half;
+        keep = 1 - clamp((lid * 1.15 - e) * 8, 0, 1);
+      }
+      const cy = (y + 0.5) * lh;
+      let anyNoise = false;
+      for (let x = 0; x < cols; x++) {
+        const i = y * cols + x;
+        const thr = y + jitter[i];
+        if (thr > front) {
+          anyNoise = true;
+          rowBuf[x] = 32; noiseBuf[x] = RAMP_CODES[noiseIdx[i]];
+          continue;
+        }
+        noiseBuf[x] = 32;
+        let dd = light ? tone[i] : 1 - tone[i];
+        if (revealing) { const age = front - thr; if (age < 2) dd += 0.3 * (1 - age / 2); }
+        if (!reduced) {
+          dd += Math.sin(x * 0.35 + y * 0.22 + t * 2.2) * 0.035 + (Math.random() - 0.5) * 0.06;
+          if (rc) {
+            const cx = (x + 0.5) * mw;
+            for (let k = 0; k < rc; k++) {
+              const dx = cx - rx[k], dy = cy - ry[k];
+              const d0 = Math.sqrt(dx * dx + dy * dy) - rr[k];
+              if (d0 > lim || d0 < -lim) continue;
+              dd += Math.cos(d0 * kw) * Math.exp(-d0 * d0 * inv) * ra[k];
+            }
+          }
+        }
+        dd *= keep;
+        rowBuf[x] = RAMP_CODES[dd <= 0 ? 0 : dd >= 1 ? N - 1 : (dd * (N - 1) + 0.5) | 0];
+      }
+      ctx.fillText(String.fromCharCode.apply(null, rowBuf), PAD, PAD + cy);
+      if (anyNoise) noiseRows.push([y, String.fromCharCode.apply(null, noiseBuf)]);
+    }
+    if (noiseRows.length) {
+      ctx.globalAlpha = 0.17;
+      for (const [y, s] of noiseRows) ctx.fillText(s, PAD, PAD + (y + 0.5) * lh);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /* ---------- Recording and download ---------- */
+  let rec = null, recTimer = 0;
+  let recordedBlob = null;
+  let recordedMime = '';
+
+  function pickMime() {
+    const list = ['video/mp4;codecs=avc1.42E01E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    return list.find(m => {
+      try { return MediaRecorder.isTypeSupported(m); }
+      catch (_) { return false; }
+    }) || '';
+  }
+
+  function toggleRecord() {
+    if (rec && rec.state === 'recording') { rec.stop(); return; }
+    if (!ready) { setStatus('Choose a photo first.', 5000); return; }
+
+    const unsupported = 'Recording is not supported in this browser. Try your device’s screen recording instead.';
+    if (!window.MediaRecorder || !canvas.captureStream) {
+      setStatus(unsupported, 9000);
+      return;
+    }
+
+    let stream, mime;
+    const chunks = [];
+    try {
+      stream = canvas.captureStream(30);
+      mime = pickMime();
+      rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined);
+    } catch (err) {
+      if (stream) stream.getTracks().forEach(tr => tr.stop());
+      rec = null;
+      setStatus(unsupported, 9000);
+      return;
+    }
+
+    recordedBlob = null;
+    recordedMime = '';
+    btnDownload.disabled = true;
+    btnDownload.hidden = true;
+
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onerror = () => { setStatus('Recording failed. Try your device’s screen recording instead.', 9000); };
+    rec.onstop = () => {
+      clearTimeout(recTimer);
+      stream.getTracks().forEach(tr => tr.stop());
+      btnRec.textContent = 'Record';
+      btnRec.classList.remove('on');
+
+      const type = (rec && rec.mimeType) || mime || 'video/webm';
+      const blob = new Blob(chunks, { type });
+      rec = null;
+
+      if (!blob.size) {
+        setStatus('Nothing was recorded. Try again.', 9000);
+        return;
+      }
+
+      recordedBlob = blob;
+      recordedMime = type;
+      const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
+      btnDownload.hidden = false;
+      btnDownload.disabled = false;
+      setStatus(`Recording ready · ${sizeMB} MB · Tap Download recording.`, 10000);
+    };
+
+    replay();
+    rec.start(250);
+    btnRec.textContent = 'Stop';
+    btnRec.classList.add('on');
+    setStatus('Recording. It stops by itself after 10 seconds.');
+    recTimer = setTimeout(() => {
+      if (rec && rec.state === 'recording') rec.stop();
+    }, REC_MAX_MS);
+  }
+
+  function downloadRecording() {
+    if (!recordedBlob) {
+      setStatus('No recording available. Record again first.', 5000);
+      return;
+    }
+
+    const ext = recordedMime.includes('mp4') ? 'mp4' : 'webm';
+    const url = URL.createObjectURL(recordedBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `eye-ascii.${ext}`;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    // Keep the temporary URL alive long enough for mobile browsers to begin the download.
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+    setStatus(`Download requested: eye-ascii.${ext}. Check Chrome Downloads.`, 9000);
+  }
+
+  /* ---------- UI wiring ---------- */
+  btnChoose.addEventListener('click', () => fileIn.click());
+  fileIn.addEventListener('change', () => { loadFile(fileIn.files[0]); fileIn.value = ''; });
+  btnReplay.addEventListener('click', replay);
+  btnRec.addEventListener('click', toggleRecord);
+  btnDownload.addEventListener('click', downloadRecording);
+
+  btnInk.addEventListener('click', () => {
+    lightInk = !lightInk;
+    root.dataset.ink = lightInk ? 'light' : 'dark';
+    btnInk.textContent = 'Ink: ' + (lightInk ? 'light' : 'dark');
+    readColors();
+  });
+  btnBlink.addEventListener('click', () => {
+    blinkOn = !blinkOn;
+    btnBlink.textContent = 'Blink: ' + (blinkOn ? 'on' : 'off');
+    btnBlink.setAttribute('aria-pressed', String(blinkOn));
+  });
+  colsIn.addEventListener('input', () => {
+    $('colsOut').textContent = colsIn.value;
+    if (base) { sample(); layout(); }
+  });
+  conIn.addEventListener('input', () => {
+    contrast = +conIn.value;
+    $('contrastOut').textContent = contrast.toFixed(2);
+    computeTone();
+  });
+
+  if ('ResizeObserver' in window) new ResizeObserver(() => {
+    if (ready && !(rec && rec.state === 'recording')) layout();
+  }).observe(stage);
+  else window.addEventListener('resize', () => { if (ready) layout(); });
+  window.addEventListener('orientationchange', () => setTimeout(() => { if (ready) layout(); }, 200));
+
+  readColors();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
